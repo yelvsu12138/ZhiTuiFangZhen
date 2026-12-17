@@ -52,6 +52,10 @@ public class GameManager : MonoBehaviour
     {
         Instance = this;
         levelRoot = new GameObject("LevelRoot").transform;
+
+        // 像素风：正交相机使用低饱和深蓝紫底，突出有限色板的贴图
+        if (Camera.main != null)
+            Camera.main.backgroundColor = new Color(0.10f, 0.11f, 0.18f, 1f);
     }
 
     private void Start()
@@ -89,8 +93,14 @@ public class GameManager : MonoBehaviour
             StartCoroutine(DoMove(dir.Value));
     }
 
-    /// <summary>H 键：BFS 求解当前局面，显示建议方向与最少剩余步数</summary>
-    private void DoHint()
+    // ---------- 供 UI 按钮调用 ----------
+
+    public void RestartLevel() { LoadLevel(currentLevel); }
+    public void BackToMenu() { UnityEngine.SceneManagement.SceneManager.LoadScene("Menu"); }
+    public void ToggleAudio() { if (audioMgr != null) audioMgr.ToggleBGM(); }
+
+    /// <summary>H 键 / UI：BFS 求解当前局面，显示建议方向与最少剩余步数</summary>
+    public void DoHint()
     {
         if (isMoving || levelWon || grid == null) return;
 
@@ -128,10 +138,13 @@ public class GameManager : MonoBehaviour
 
         audioMgr.Play(rec.Value.boxFrom.HasValue ? "push" : "move");
 
-        // 玩家缓动位移
-        yield return Tween(playerTf, ToWorld(rec.Value.playerTo), 0.12f);
+        // 玩家缓动位移，同时在两帧走路贴图间切换（产生迈步动画）
+        SpriteRenderer playerSr = playerTf.GetComponent<SpriteRenderer>();
+        if (playerSr != null) playerSr.sprite = PixelArt.PlayerStep;
+        yield return TweenStep(playerTf, ToWorld(rec.Value.playerTo), 0.12f, playerSr);
+        if (playerSr != null) playerSr.sprite = PixelArt.Player;
 
-        // 箱子缓动位移 + 归位变色
+        // 箱子缓动位移 + 归位特效
         if (rec.Value.boxFrom.HasValue)
         {
             Box boxView = boxMap[rec.Value.boxFrom.Value];
@@ -139,9 +152,13 @@ public class GameManager : MonoBehaviour
             boxMap[rec.Value.boxTo.Value] = boxView;
 
             yield return Tween(boxView.transform, ToWorld(rec.Value.boxTo.Value), 0.12f);
-            boxView.SetOnGoal(grid.IsGoal(rec.Value.boxTo.Value));
-            if (grid.IsGoal(rec.Value.boxTo.Value))
+            bool onGoal = grid.IsGoal(rec.Value.boxTo.Value);
+            boxView.SetOnGoal(onGoal);
+            if (onGoal)
+            {
                 audioMgr.Play("goal");
+                StartCoroutine(boxView.Pop());   // 归位弹跳 + 闪光
+            }
         }
 
         ui.SetSteps(grid.Steps);
@@ -153,7 +170,7 @@ public class GameManager : MonoBehaviour
     }
 
     /// <summary>撤销：出栈 → 规则层还原 → 表现层瞬间归位</summary>
-    private void DoUndo()
+    public void DoUndo()
     {
         if (undo.Count == 0 || isMoving) return;
 
@@ -220,15 +237,18 @@ public class GameManager : MonoBehaviour
                 if (grid.IsWall(p))
                 {
                     GameObject go = Instantiate(wallPrefab, world, Quaternion.identity, levelRoot);
+                    PixelArt.Apply(go, PixelArt.Wall);
                     SetOrder(go, 2);
                 }
                 else
                 {
                     GameObject floor = Instantiate(floorPrefab, world, Quaternion.identity, levelRoot);
+                    PixelArt.Apply(floor, PixelArt.Floor);
                     SetOrder(floor, 0);
                     if (grid.IsGoal(p))
                     {
                         GameObject goal = Instantiate(goalPrefab, world, Quaternion.identity, levelRoot);
+                        PixelArt.Apply(goal, PixelArt.Goal);
                         SetOrder(goal, 1);
                     }
                 }
@@ -246,6 +266,7 @@ public class GameManager : MonoBehaviour
         }
 
         GameObject playerGo = Instantiate(playerPrefab, ToWorld(grid.Player), Quaternion.identity, levelRoot);
+        PixelArt.Apply(playerGo, PixelArt.Player);
         SetOrder(playerGo, 4);
         playerTf = playerGo.transform;
 
@@ -331,6 +352,30 @@ public class GameManager : MonoBehaviour
         {
             time += Time.deltaTime;
             t.position = Vector3.Lerp(start, target, Mathf.Clamp01(time / duration));
+            yield return null;
+        }
+        t.position = target;
+    }
+
+    /// <summary>带走路帧切换的缓动：移动途中在两帧间来回切，模拟迈步。</summary>
+    private static IEnumerator TweenStep(Transform t, Vector3 target, float duration, SpriteRenderer sr)
+    {
+        Vector3 start = t.position;
+        float time = 0f;
+        int lastFrame = 0;
+        while (time < duration)
+        {
+            time += Time.deltaTime;
+            t.position = Vector3.Lerp(start, target, Mathf.Clamp01(time / duration));
+            if (sr != null)
+            {
+                int frame = Mathf.FloorToInt(time / (duration * 0.25f)) % 2;
+                if (frame != lastFrame)
+                {
+                    sr.sprite = frame == 0 ? PixelArt.PlayerStep : PixelArt.Player;
+                    lastFrame = frame;
+                }
+            }
             yield return null;
         }
         t.position = target;
